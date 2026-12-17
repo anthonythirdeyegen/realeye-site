@@ -1,0 +1,49 @@
+# .github/workflows/deploy.yml  (same file in midas-site and realeye-site)
+# Push to `preview` -> uploads site/ to the preview folder on the EC2 server.
+# Push to `main`    -> uploads site/ to the live folder.
+# The SSH key, host and user come from the repo's `preview` / `production` environments.
+# `production` only accepts the `main` branch, so a preview run can never use the live key.
+
+name: Deploy
+
+on:
+  push:
+    branches: [main, preview]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-${{ github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: ${{ github.ref_name == 'main' && 'production' || 'preview' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check site folder
+        run: test -f site/index.html || { echo "site/index.html is missing"; exit 1; }
+
+      - name: Upload to server
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+        run: |
+          install -m 700 -d ~/.ssh
+          # tr strips Windows line endings in case the secrets were copied on a Windows PC
+          printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$KNOWN_HOSTS" | tr -d '\r' > ~/.ssh/known_hosts
+          rsync -rlptz --delete --chmod=D755,F644 \
+            -e "ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes" \
+            site/ "$DEPLOY_USER@$DEPLOY_HOST:"
+
+      - name: Remove key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key
